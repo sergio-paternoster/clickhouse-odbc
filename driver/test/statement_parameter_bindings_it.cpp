@@ -9,6 +9,34 @@ class StatementParameterBindingsTest
 {
 };
 
+TEST_F(StatementParameterBindingsTest, DeferredInputParameters) {
+    auto query = fromUTF8<PTChar>("SELECT concat(?, ?)");
+    SQLLEN first_length = SQL_LEN_DATA_AT_EXEC(4);
+    SQLLEN second_length = SQL_DATA_AT_EXEC;
+    int first_token = 1;
+    int second_token = 2;
+    STMT_OK(SQLPrepare(hstmt, ptcharCast(query.data()), SQL_NTS));
+    STMT_OK(SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, &first_token, 0, &first_length));
+    STMT_OK(SQLBindParameter(hstmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, &second_token, 0, &second_length));
+
+    ASSERT_EQ(SQLExecute(hstmt), SQL_NEED_DATA);
+    SQLPOINTER token = nullptr;
+    ASSERT_EQ(SQLParamData(hstmt, &token), SQL_NEED_DATA);
+    ASSERT_EQ(token, &first_token);
+    STMT_OK(SQLPutData(hstmt, (SQLPOINTER)"20", 2));
+    STMT_OK(SQLPutData(hstmt, (SQLPOINTER)"24", 2));
+    ASSERT_EQ(SQLParamData(hstmt, &token), SQL_NEED_DATA);
+    ASSERT_EQ(token, &second_token);
+    STMT_OK(SQLPutData(hstmt, (SQLPOINTER)"!", SQL_NTS));
+    STMT_OK(SQLParamData(hstmt, &token));
+    STMT_OK(SQLFetch(hstmt));
+    char result[32] = {};
+    SQLLEN result_length = 0;
+    STMT_OK(SQLGetData(hstmt, 1, SQL_C_CHAR, result, sizeof(result), &result_length));
+    ASSERT_EQ(std::string(result, result_length), "2024!");
+    ASSERT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
+}
+
 TEST_F(StatementParameterBindingsTest, Missing) {
     auto query = fromUTF8<PTChar>("SELECT isNull(?)");
 
