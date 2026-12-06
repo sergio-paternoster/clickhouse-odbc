@@ -22,6 +22,7 @@ See [LICENSE](LICENSE) file for licensing information.
 - [Configuration](#configuration)
   - [URL query string](#url-query-string)
   - [Troubleshooting: driver manager tracing and driver logging](#troubleshooting-driver-manager-tracing-and-driver-logging)
+- [Parameter binding](#parameter-binding)
 - [Building from sources](#building-from-sources)
 - [Appendices](#appendices)
   - [Run-time dependencies: Windows](#run-time-dependencies-windows)
@@ -137,6 +138,13 @@ To debug issues with the driver, first things that need to be done are:
   - [Enabling driver manager tracing: iODBC](#enabling-driver-manager-tracing-iodbc)
 - enabling driver logging, see `DriverLog` and `DriverLogFile` DSN parameters above
 - making sure that the application is allowed to create and write these driver log and driver manager trace files
+
+## Parameter binding
+
+The driver supports data-at-execution input parameters for `SQL_C_CHAR`, `SQL_C_WCHAR`,
+and `SQL_C_BINARY` through `SQLParamData` and `SQLPutData`. Deferred parameter arrays
+and other deferred C types are not supported. With PDO_ODBC and unixODBC, an empty
+LOB stream may still fail because PDO_ODBC does not call `SQLPutData` for an empty stream.
 
 ## Building from sources
 
