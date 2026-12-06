@@ -1004,7 +1004,10 @@ SQLRETURN DescribeParam(
 
         auto & ipd_record = ipd_desc.getRecord(parameter_number, SQL_ATTR_IMP_PARAM_DESC);
 
-        *out_data_type_ptr = ipd_record.getAttrAs<SQLSMALLINT>(SQL_DESC_CONCISE_TYPE);
+        const auto data_type = ipd_record.getAttrAs<SQLSMALLINT>(SQL_DESC_CONCISE_TYPE);
+        if (data_type == SQL_UNKNOWN_TYPE)
+            throw SqlException("Parameter type is not known", "HYC00");
+        *out_data_type_ptr = data_type;
         *out_nullable_ptr = ipd_record.getAttrAs<SQLSMALLINT>(SQL_DESC_NULLABLE, SQL_NULLABLE_UNKNOWN);
 
         if (ipd_record.hasColumnSize())
