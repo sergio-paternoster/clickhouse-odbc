@@ -11,6 +11,8 @@
 
 #include <cctype>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 
 static const char exception_code_header_name[] = "X-ClickHouse-Exception-Code";
 
@@ -53,6 +55,99 @@ bool Statement::isPrepared() const {
 
 bool Statement::isExecuted() const {
     return is_executed;
+}
+
+void Statement::clearDeferredParameters() {
+    deferred_parameters.clear();
+    next_deferred_parameter = 0;
+    need_parameter_data = false;
+}
+
+SQLRETURN Statement::beginExecute() {
+    if (!is_prepared)
+        throw SqlException("Statement not prepared", "HY010");
+    if (need_parameter_data)
+        throw SqlException("Parameter data is already being supplied", "HY010");
+
+    clearDeferredParameters();
+    const auto set_count = getEffectiveDescriptor(SQL_ATTR_APP_PARAM_DESC).getAttrAs<SQLULEN>(SQL_DESC_ARRAY_SIZE, 1);
+    for (std::size_t set = 0; set < set_count; ++set) {
+        const auto bindings = getParamsBindingInfo(set);
+        for (std::size_t i = 0; i < std::min(parameters.size(), bindings.size()); ++i) {
+            const auto & binding = bindings[i];
+            const auto * length = binding.value_size ? binding.value_size : binding.indicator;
+            if (!length || (*length != SQL_DATA_AT_EXEC && *length > SQL_LEN_DATA_AT_EXEC_OFFSET))
+                continue;
+            if (set_count != 1)
+                throw SqlException("Data-at-execution parameter arrays are not supported", "HYC00");
+            if (binding.io_type != SQL_PARAM_INPUT ||
+                (binding.c_type != SQL_C_CHAR && binding.c_type != SQL_C_WCHAR && binding.c_type != SQL_C_BINARY))
+                throw SqlException("Data-at-execution parameter type is not supported", "HYC00");
+            deferred_parameters.push_back({set, i, binding.value, binding.c_type});
+        }
+    }
+
+    if (deferred_parameters.empty()) {
+        executeQuery();
+        return SQL_SUCCESS;
+    }
+    need_parameter_data = true;
+    return SQL_NEED_DATA;
+}
+
+SQLRETURN Statement::paramData(SQLPOINTER * token) {
+    if (!need_parameter_data)
+        throw SqlException("No parameter data is expected", "HY010");
+
+    if (next_deferred_parameter < deferred_parameters.size()) {
+        if (!token)
+            throw SqlException("Parameter token pointer is null", "HY009");
+        *token = deferred_parameters[next_deferred_parameter++].token;
+        return SQL_NEED_DATA;
+    }
+
+    need_parameter_data = false;
+    try {
+        executeQuery();
+    }
+    catch (...) {
+        clearDeferredParameters();
+        throw;
+    }
+    return SQL_SUCCESS;
+}
+
+void Statement::putData(SQLPOINTER data, SQLLEN length) {
+    if (!need_parameter_data || next_deferred_parameter == 0)
+        throw SqlException("No parameter data is expected", "HY010");
+    auto & parameter = deferred_parameters[next_deferred_parameter - 1];
+    if (length == SQL_NULL_DATA) {
+        if (parameter.has_data)
+            throw SqlException("Cannot combine NULL and parameter data", "HY020");
+        parameter.is_null = true;
+        parameter.has_data = true;
+        return;
+    }
+    if (parameter.is_null)
+        throw SqlException("Cannot combine NULL and parameter data", "HY020");
+    if (length == SQL_NTS) {
+        if (!data || parameter.c_type == SQL_C_BINARY)
+            throw SqlException("Invalid string or buffer length", "HY090");
+        if (parameter.c_type == SQL_C_WCHAR)
+            length = static_cast<SQLLEN>(std::char_traits<char16_t>::length(static_cast<const char16_t *>(data)) * sizeof(char16_t));
+        else
+            length = static_cast<SQLLEN>(std::strlen(static_cast<const char *>(data)));
+    }
+    if (length < 0)
+        throw SqlException("Invalid string or buffer length", "HY090");
+    if (!data && length != 0)
+        throw SqlException("Parameter data pointer is null", "HY009");
+    if (static_cast<std::size_t>(length) > static_cast<std::size_t>(std::numeric_limits<SQLLEN>::max()) - parameter.data.size())
+        throw SqlException("Parameter data is too long", "22001");
+    if (length != 0)
+        parameter.data.append(static_cast<const char *>(data), static_cast<std::size_t>(length));
+    parameter.length = static_cast<SQLLEN>(parameter.data.size());
+    parameter.has_data = true;
 }
 
 void Statement::executeQuery(std::unique_ptr<ResultMutator> && mutator) {
@@ -471,6 +566,7 @@ void Statement::closeCursor() {
 
     is_executed = false;
     is_forward_executed = false;
+    clearDeferredParameters();
 }
 
 void Statement::resetColBindings() {
@@ -478,6 +574,7 @@ void Statement::resetColBindings() {
 }
 
 void Statement::resetParamBindings() {
+    clearDeferredParameters();
     getEffectiveDescriptor(SQL_ATTR_APP_PARAM_DESC).setAttr(SQL_DESC_COUNT, 0);
 }
 
@@ -548,6 +645,26 @@ std::vector<ParamBindingInfo> Statement::getParamsBindingInfo(std::size_t param_
         binding_info.precision = ipd_record.getAttrAs<SQLSMALLINT>(SQL_DESC_PRECISION,
             (binding_info.sql_type == SQL_DECIMAL || binding_info.sql_type == SQL_NUMERIC ? 38 : 0)
         );
+
+        for (auto & deferred : deferred_parameters) {
+            if (deferred.set_index == param_set_idx && deferred.parameter_index == param_num - 1) {
+                if (!deferred.is_null && deferred.c_type == SQL_C_WCHAR) {
+                    if (deferred.data.size() % sizeof(char16_t) != 0)
+                        throw SqlException("Incomplete wide-character parameter data", "22018");
+                    deferred.wide_data.resize(deferred.data.size() / sizeof(char16_t));
+                    if (!deferred.data.empty())
+                        std::memcpy(deferred.wide_data.data(), deferred.data.data(), deferred.data.size());
+                    binding_info.value = deferred.wide_data.data();
+                }
+                else {
+                    binding_info.value = deferred.is_null ? nullptr : deferred.data.data();
+                }
+                deferred.length = deferred.is_null ? SQL_NULL_DATA : static_cast<SQLLEN>(deferred.data.size());
+                binding_info.value_size = &deferred.length;
+                binding_info.indicator = &deferred.length;
+                break;
+            }
+        }
 
         param_bindings.emplace_back(binding_info);
     }
