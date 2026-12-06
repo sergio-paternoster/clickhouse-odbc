@@ -38,6 +38,11 @@ public:
     /// Prepare and execute query.
     void executeQuery(const std::string & q, std::unique_ptr<ResultMutator> && mutator = std::unique_ptr<ResultMutator> {});
 
+    /// Begin an ODBC execution, requesting deferred parameter data if necessary.
+    SQLRETURN beginExecute();
+    SQLRETURN paramData(SQLPOINTER * token);
+    void putData(SQLPOINTER data, SQLLEN length);
+
     /// Execute previously prepared query.
     void forwardExecuteQuery(std::unique_ptr<ResultMutator> && mutator = std::unique_ptr<ResultMutator> {});
 
@@ -116,6 +121,20 @@ private:
 
     std::string escapeParameterString(std::string_view in);
 
+    struct DeferredParameter {
+        std::size_t set_index;
+        std::size_t parameter_index;
+        SQLPOINTER token;
+        SQLSMALLINT c_type;
+        std::string data;
+        std::u16string wide_data;
+        SQLLEN length = 0;
+        bool has_data = false;
+        bool is_null = false;
+    };
+
+    void clearDeferredParameters();
+
 private:
     std::shared_ptr<Descriptor> implicit_ard;
     std::shared_ptr<Descriptor> implicit_apd;
@@ -143,4 +162,7 @@ private:
     std::string query_id;
     std::string content_encoding;
     std::size_t next_param_set_idx = 0;
+    std::vector<DeferredParameter> deferred_parameters;
+    std::size_t next_deferred_parameter = 0;
+    bool need_parameter_data = false;
 };
