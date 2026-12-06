@@ -525,8 +525,7 @@ SQLRETURN SQL_API EXPORTED_FUNCTION(SQLExecute)(HSTMT statement_handle) {
     LOG(__FUNCTION__);
 
     return CALL_WITH_TYPED_HANDLE(SQL_HANDLE_STMT, statement_handle, [&](Statement & statement) {
-        statement.executeQuery();
-        return SQL_SUCCESS;
+        return statement.beginExecute();
     });
 }
 
@@ -535,8 +534,8 @@ SQLRETURN SQL_API EXPORTED_FUNCTION_MAYBE_W(SQLExecDirect)(HSTMT statement_handl
 
     return CALL_WITH_TYPED_HANDLE(SQL_HANDLE_STMT, statement_handle, [&](Statement & statement) {
         const auto query = toUTF8(statement_text, statement_text_size);
-        statement.executeQuery(query);
-        return SQL_SUCCESS;
+        statement.prepareQuery(query);
+        return statement.beginExecute();
     });
 }
 
@@ -1249,12 +1248,12 @@ SQLRETURN SQL_API EXPORTED_FUNCTION(SQLGetFunctions)(HDBC connection_handle, SQL
             SET_EXISTS(SQL_API_SQLNATIVESQL);
             SET_EXISTS(SQL_API_SQLNUMPARAMS);
             SET_EXISTS(SQL_API_SQLNUMRESULTCOLS);
-            //SET_EXISTS(SQL_API_SQLPARAMDATA);
+            SET_EXISTS(SQL_API_SQLPARAMDATA);
             SET_EXISTS(SQL_API_SQLPREPARE);
             //SET_EXISTS(SQL_API_SQLPRIMARYKEYS);
             //SET_EXISTS(SQL_API_SQLPROCEDURECOLUMNS);
             //SET_EXISTS(SQL_API_SQLPROCEDURES);
-            //SET_EXISTS(SQL_API_SQLPUTDATA);
+            SET_EXISTS(SQL_API_SQLPUTDATA);
             SET_EXISTS(SQL_API_SQLROWCOUNT);
             SET_EXISTS(SQL_API_SQLSETCONNECTATTR);
             //SET_EXISTS(SQL_API_SQLSETCURSORNAME);
@@ -1297,12 +1296,17 @@ SQLRETURN SQL_API EXPORTED_FUNCTION(SQLGetFunctions)(HDBC connection_handle, SQL
 
 SQLRETURN SQL_API EXPORTED_FUNCTION(SQLParamData)(HSTMT StatementHandle, PTR * Value) {
     LOG(__FUNCTION__);
-    return SQL_ERROR;
+    return CALL_WITH_TYPED_HANDLE(SQL_HANDLE_STMT, StatementHandle, [&](Statement & statement) {
+        return statement.paramData(Value);
+    });
 }
 
 SQLRETURN SQL_API EXPORTED_FUNCTION(SQLPutData)(HSTMT StatementHandle, PTR Data, SQLLEN StrLen_or_Ind) {
     LOG(__FUNCTION__);
-    return SQL_ERROR;
+    return CALL_WITH_TYPED_HANDLE(SQL_HANDLE_STMT, StatementHandle, [&](Statement & statement) {
+        statement.putData(Data, StrLen_or_Ind);
+        return SQL_SUCCESS;
+    });
 }
 
 SQLRETURN SQL_API EXPORTED_FUNCTION_MAYBE_W(SQLSetCursorName)(HSTMT StatementHandle, SQLTCHAR * CursorName, SQLSMALLINT NameLength) {
