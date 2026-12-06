@@ -47,6 +47,81 @@ protected:
     Statement statement{connection};
 };
 
+TEST_F(StatementBindingTest, DeferredParameterChunksAndNull) {
+    prepare("select ?, ?, ?");
+    SQLLEN first_length = SQL_LEN_DATA_AT_EXEC(4);
+    SQLLEN second_length = SQL_DATA_AT_EXEC;
+    SQLLEN third_length = SQL_LEN_DATA_AT_EXEC(0);
+    int first_token = 1;
+    int second_token = 2;
+
+    bind(1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, &first_token, 0, &first_length);
+    bind(2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, &second_token, 0, &second_length);
+    bind(3, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, nullptr, 0, &third_length);
+
+    ASSERT_EQ(statement.beginExecute(), SQL_NEED_DATA);
+    SQLPOINTER token = nullptr;
+    ASSERT_EQ(statement.paramData(&token), SQL_NEED_DATA);
+    ASSERT_EQ(token, &first_token);
+    statement.putData(const_cast<char *>("20"), 2);
+    statement.putData(const_cast<char *>("24"), SQL_NTS);
+
+    ASSERT_EQ(statement.paramData(&token), SQL_NEED_DATA);
+    ASSERT_EQ(token, &second_token);
+    statement.putData(nullptr, SQL_NULL_DATA);
+    ASSERT_THROW(statement.putData(const_cast<char *>("x"), 1), std::exception);
+
+    ASSERT_EQ(statement.paramData(&token), SQL_NEED_DATA);
+    ASSERT_EQ(token, nullptr);
+    statement.putData(nullptr, 0);
+
+    const auto request = statement.prepareHttpRequest();
+    ASSERT_EQ(request.params.at("param_odbc_positional_1"), "2024");
+    ASSERT_EQ(request.params.at("param_odbc_positional_2"), "\\N");
+    ASSERT_EQ(request.params.at("param_odbc_positional_3"), "");
+    statement.closeCursor();
+    ASSERT_THROW(statement.paramData(&token), std::exception);
+}
+
+TEST_F(StatementBindingTest, DeferredParameterRejectsUnsupportedType) {
+    prepare("select ?");
+    SQLLEN length = SQL_DATA_AT_EXEC;
+    int token = 0;
+    bind(1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &token, 0, &length);
+    ASSERT_THROW(statement.beginExecute(), std::exception);
+}
+
+TEST_F(StatementBindingTest, DeferredWideParameter) {
+    prepare("select ?");
+    SQLLEN length = SQL_DATA_AT_EXEC;
+    int parameter_token = 0;
+    bind(1, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_WVARCHAR, 20, 0, &parameter_token, 0, &length);
+    ASSERT_EQ(statement.beginExecute(), SQL_NEED_DATA);
+    SQLPOINTER token = nullptr;
+    ASSERT_EQ(statement.paramData(&token), SQL_NEED_DATA);
+    char16_t value[] = u"\u00e9";
+    statement.putData(value, sizeof(value) - sizeof(char16_t));
+    ASSERT_EQ(statement.prepareHttpRequest().params.at("param_odbc_positional_1"), "\xc3\xa9");
+}
+
+TEST_F(StatementBindingTest, DeferredParameterArraysAreRejected) {
+    prepare("select ?");
+    SQLLEN lengths[] = {SQL_DATA_AT_EXEC, SQL_DATA_AT_EXEC};
+    int tokens[] = {1, 2};
+    statement.getEffectiveDescriptor(SQL_ATTR_APP_PARAM_DESC).setAttr(SQL_DESC_ARRAY_SIZE, SQLULEN{2});
+    bind(1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, tokens, sizeof(tokens[0]), lengths);
+    ASSERT_THROW(statement.beginExecute(), std::exception);
+}
+
+TEST_F(StatementBindingTest, UnknownParameterTypeCannotBeDescribed) {
+    prepare("select ?");
+    SQLSMALLINT type = 0;
+    SQLULEN size = 0;
+    SQLSMALLINT digits = 0;
+    SQLSMALLINT nullable = 0;
+    ASSERT_EQ(impl::DescribeParam(&statement, 1, &type, &size, &digits, &nullable), SQL_ERROR);
+}
+
 TEST_F(StatementBindingTest, FromCCharToString) {
     prepare("select ?, ?, ?");
 
